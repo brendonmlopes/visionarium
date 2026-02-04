@@ -1,34 +1,116 @@
 @import "tailwindcss";
 
 :root {
-	--background: #ffffff;
-	--foreground: #171717;
+  --background: #050407;
+  --foreground: #e5e7eb;
+  --accent: #ef4444;
+  --accent-strong: #f87171;
+  --panel: rgba(255, 255, 255, 0.04);
 }
 
 @theme inline {
-	--color-background: var(--background);
-	--color-foreground: var(--foreground);
-	--font-sans: var(--font-geist-sans);
-	--font-mono: var(--font-geist-mono);
-}
-
-@media (prefers-color-scheme: dark) {
-	:root {
-	--background: #0a0a0a;
-	--foreground: #ededed;
-	}
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --font-sans: var(--font-geist-sans);
+  --font-mono: var(--font-geist-mono);
 }
 
 body {
-	background: var(--background);
-	color: var(--foreground);
-	font-family: Arial, Helvetica, sans-serif;
+  background: radial-gradient(circle at 10% 20%, rgba(239, 68, 68, 0.12), transparent 32%),
+    radial-gradient(circle at 80% 0%, rgba(248, 113, 113, 0.12), transparent 24%),
+    #050407;
+  color: var(--foreground);
+  font-family: var(--font-geist-sans), system-ui, -apple-system, sans-serif;
 }
 
-.dark-bg{
-	background: #000000;
-	background-image: radial-gradient(circle, rgba(255, 255, 255, 0.2) 1.5px, transparent 1.5px) ;
-	background-size: 50px 50px;
-	background-position: 0 0;
+.glass-surface {
+  background: var(--panel);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
 }
 
+.flow-ribbon {
+  position: absolute;
+  width: clamp(14rem, 22vw, 26rem);
+  height: clamp(14rem, 22vw, 26rem);
+  background: radial-gradient(circle at 30% 30%, rgba(239, 68, 68, 0.3), transparent 55%);
+  filter: blur(60px);
+  opacity: 0.9;
+  pointer-events: none;
+  animation: floaty 16s ease-in-out infinite;
+}
+
+.flow-ribbon.secondary {
+  background: radial-gradient(circle at 70% 60%, rgba(248, 113, 113, 0.28), transparent 50%);
+  animation-delay: 4s;
+}
+
+.flow-ribbon.tertiary {
+  background: radial-gradient(circle at 40% 60%, rgba(248, 113, 113, 0.18), transparent 55%);
+  animation-delay: 8s;
+}
+
+.shine {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(125deg, transparent 10%, rgba(255, 255, 255, 0.18) 40%, transparent 65%);
+  transform: translateX(-120%);
+  transition: transform 1s ease;
+}
+
+.sheen:hover .shine,
+.sheen:focus-visible .shine {
+  transform: translateX(120%);
+}
+
+.lift {
+  transition: transform 0.5s ease, box-shadow 0.5s ease, border-color 0.5s ease;
+}
+
+.lift:hover {
+  transform: translateY(-6px) scale(1.01);
+  box-shadow: 0 30px 90px rgba(239, 68, 68, 0.22);
+  border-color: rgba(248, 113, 113, 0.5);
+}
+
+.lift:focus-visible {
+  outline: 2px solid rgba(248, 113, 113, 0.8);
+  outline-offset: 4px;
+  transform: translateY(-4px);
+}
+
+.floating-orb {
+  position: absolute;
+  width: 520px;
+  height: 520px;
+  border-radius: 9999px;
+  background: radial-gradient(circle at 35% 35%, rgba(239, 68, 68, 0.22), transparent 50%);
+  filter: blur(90px);
+  opacity: 0.5;
+  animation: floaty 20s ease-in-out infinite;
+}
+
+.floating-orb.small {
+  width: 340px;
+  height: 340px;
+  background: radial-gradient(circle at 40% 40%, rgba(248, 113, 113, 0.26), transparent 55%);
+  animation-duration: 18s;
+  animation-delay: 3s;
+}
+
+@keyframes floaty {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+  25% {
+    transform: translate3d(18px, -16px, 0) rotate(2deg);
+  }
+  50% {
+    transform: translate3d(-14px, 16px, 0) rotate(-2deg);
+  }
+  75% {
+    transform: translate3d(22px, 12px, 0) rotate(1deg);
+  }
+}
