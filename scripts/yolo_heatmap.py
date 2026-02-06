@@ -18,9 +18,23 @@ def parse_args():
 	parser.add_argument("--output-size", type=int, default=500)
 	parser.add_argument("--palette", default="red")
 	parser.add_argument("--stride", type=int, default=1)
+	parser.add_argument("--progress", required=True)
 	parser.add_argument("--conf", type=float, default=0.3)
 	parser.add_argument("--device", default="cpu")
 	return parser.parse_args()
+
+
+def write_progress(path, status, processed, total, note=None):
+	payload = {
+		"status": status,
+		"processed": int(processed),
+		"total": int(total),
+		"percent": 0 if total == 0 else int(min(100, (processed / total) * 100)),
+	}
+	if note:
+		payload["note"] = note
+	with open(path, "w", encoding="utf-8") as handle:
+		handle.write(json.dumps(payload))
 
 
 def main():
@@ -56,6 +70,13 @@ def main():
 		raise RuntimeError(f"Could not open video: {args.input}")
 
 	heatmap = np.zeros((grid_size, grid_size), dtype=np.float32)
+	frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+	if frame_count > 0:
+		total = int(np.ceil(frame_count / stride))
+	else:
+		total = 0
+	processed = 0
+	write_progress(args.progress, "running", processed, total)
 
 	frame_index = 0
 	while True:
@@ -65,6 +86,9 @@ def main():
 		frame_index += 1
 		if frame_index % stride != 0:
 			continue
+		processed += 1
+		if processed == 1 or processed % 10 == 0:
+			write_progress(args.progress, "running", processed, total)
 		results = model(frame, conf=args.conf, device=args.device)
 		for result in results:
 			boxes = result.boxes
@@ -83,6 +107,7 @@ def main():
 					heatmap[py, px] += 1.0
 
 	cap.release()
+	write_progress(args.progress, "rendering", processed, total)
 
 	max_value = float(np.max(heatmap))
 	if max_value == 0.0:
@@ -106,6 +131,7 @@ def main():
 		colored = cv2.applyColorMap(image, colormaps.get(palette, cv2.COLORMAP_INFERNO))
 	colored = cv2.resize(colored, (output_size, output_size), interpolation=cv2.INTER_NEAREST)
 	cv2.imwrite(args.output, colored)
+	write_progress(args.progress, "done", processed, total)
 
 
 if __name__ == "__main__":

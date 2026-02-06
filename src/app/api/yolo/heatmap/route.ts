@@ -1,6 +1,7 @@
 import {promises as fs} from "fs"
 import path from "path"
 import {spawn} from "child_process"
+import crypto from "crypto"
 
 export const runtime = "nodejs"
 
@@ -35,6 +36,7 @@ const runPython = (args: string[], cwd: string, timeoutMs: number) => {
 }
 
 export async function POST(request: Request) {
+	let progressPath: string | null = null
 	try {
 		const startedAt = Date.now()
 		const formData = await request.formData()
@@ -45,6 +47,7 @@ export async function POST(request: Request) {
 		const outputSize = formData.get("outputSize")
 		const palette = formData.get("palette")
 		const stride = formData.get("stride")
+		const jobId = formData.get("jobId")
 
 		if (!(file instanceof File)) {
 			return new Response("Arquivo de vídeo inválido.", {status: 400})
@@ -64,12 +67,49 @@ export async function POST(request: Request) {
 		if (stride && typeof stride !== "string") {
 			return new Response("Amostragem inválida.", {status: 400})
 		}
+		if (jobId && typeof jobId !== "string") {
+			return new Response("Job inválido.", {status: 400})
+		}
 
 		const buffer = Buffer.from(await file.arrayBuffer())
 		const tempDir = path.join(process.cwd(), ".tmp")
 		await fs.mkdir(tempDir, {recursive: true})
-		const inputPath = path.join(tempDir, `input-${Date.now()}.mp4`)
-		const outputPath = path.join(tempDir, `heatmap-${Date.now()}.png`)
+		const job = jobId || crypto.randomUUID()
+		progressPath = path.join(tempDir, `progress-${job}.json`)
+		const cacheKey = crypto
+			.createHash("sha256")
+			.update(buffer)
+			.update(points)
+			.update(width)
+			.update(height)
+			.update(outputSize ?? "")
+			.update(palette ?? "")
+			.update(stride ?? "")
+			.digest("hex")
+		const cachedPath = path.join(tempDir, `heatmap-${cacheKey}.png`)
+		const cachedExists = await fs
+			.access(cachedPath)
+			.then(() => true)
+			.catch(() => false)
+		if (cachedExists) {
+			await fs.writeFile(
+				progressPath,
+				JSON.stringify({status: "cached", percent: 100, processed: 0, total: 0}),
+			)
+			const cachedOutput = await fs.readFile(cachedPath)
+			return new Response(new Uint8Array(cachedOutput), {
+				status: 200,
+				headers: {
+					"Content-Type": "image/png",
+					"Content-Length": String(cachedOutput.length),
+					"X-Job-Id": job,
+					"X-Cache": "HIT",
+				},
+			})
+		}
+
+		const inputPath = path.join(tempDir, `input-${job}.mp4`)
+		const outputPath = path.join(tempDir, `heatmap-${job}.png`)
 		await fs.writeFile(inputPath, buffer)
 		console.log("[heatmap] Upload recebido", {
 			size: buffer.length,
@@ -79,6 +119,7 @@ export async function POST(request: Request) {
 			outputSize,
 			palette,
 			stride,
+			job,
 		})
 
 		const scriptPath = path.join(process.cwd(), "scripts", "yolo_heatmap.py")
@@ -97,6 +138,8 @@ export async function POST(request: Request) {
 			height,
 			"--model",
 			modelPath,
+			"--progress",
+			progressPath,
 		]
 		if (outputSize) {
 			args.push("--output-size", outputSize)
@@ -122,6 +165,7 @@ export async function POST(request: Request) {
 		}
 
 		const output = await fs.readFile(outputPath)
+		await fs.writeFile(cachedPath, output).catch(() => undefined)
 		await fs.unlink(inputPath).catch(() => undefined)
 		await fs.unlink(outputPath).catch(() => undefined)
 
@@ -131,10 +175,17 @@ export async function POST(request: Request) {
 			headers: {
 				"Content-Type": "image/png",
 				"Content-Length": String(output.length),
+				"X-Job-Id": job,
+				"X-Cache": "MISS",
 			},
 		})
 	} catch (error) {
 		const message = error instanceof Error ? error.message : "Erro ao gerar heatmap."
+		if (progressPath) {
+			await fs
+				.writeFile(progressPath, JSON.stringify({status: "failed", percent: 0, processed: 0, total: 0, note: message}))
+				.catch(() => undefined)
+		}
 		console.error("[heatmap] Falha", message)
 		return new Response(message, {status: 500})
 	}

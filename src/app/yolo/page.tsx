@@ -68,7 +68,9 @@ export default function Yolo(){
 	const [palette, setPalette] = useState("red")
 	const [outputSize, setOutputSize] = useState(500)
 	const [stride, setStride] = useState(1)
-	const [elapsedSeconds, setElapsedSeconds] = useState(0)
+	const [progressInfo, setProgressInfo] = useState<{status: string; percent: number; processed: number; total: number; note?: string} | null>(null)
+	const [jobId, setJobId] = useState<string | null>(null)
+	const [history, setHistory] = useState<Array<{id: string; url: string; palette: string; outputSize: number; stride: number; createdAt: string}>>([])
 	const [error, setError] = useState<string | null>(null)
 	const videoRef = useRef<HTMLVideoElement | null>(null)
 	const openCvPromiseRef = useRef<Promise<void> | null>(null)
@@ -95,6 +97,9 @@ export default function Yolo(){
 		if (heatmapUrl) {
 			URL.revokeObjectURL(heatmapUrl)
 		}
+		if (history.length > 0) {
+			history.forEach((item) => URL.revokeObjectURL(item.url))
+		}
 		const fileURL = URL.createObjectURL(file)
 		setVideoSrc(fileURL)
 		setVideoFile(file)
@@ -103,6 +108,9 @@ export default function Yolo(){
 		setPoints([])
 		setError(null)
 		setVideoMeta(null)
+		setProgressInfo(null)
+		setJobId(null)
+		setHistory([])
 	}
 
 	const loadOpenCv = () => {
@@ -226,6 +234,9 @@ export default function Yolo(){
 		}
 		setError(null)
 		setIsHeatmapProcessing(true)
+		const nextJobId = crypto.randomUUID ? crypto.randomUUID() : String(Date.now())
+		setJobId(nextJobId)
+		setProgressInfo({status: "iniciando", percent: 0, processed: 0, total: 0})
 		const controller = new AbortController()
 		const timeout = setTimeout(() => controller.abort(), 10 * 60 * 1000)
 		try {
@@ -237,6 +248,7 @@ export default function Yolo(){
 			payload.append("outputSize", String(outputSize))
 			payload.append("palette", palette)
 			payload.append("stride", String(stride))
+			payload.append("jobId", nextJobId)
 			const response = await fetch("/api/yolo/heatmap", {
 				method: "POST",
 				body: payload,
@@ -250,10 +262,28 @@ export default function Yolo(){
 			if (blob.size === 0) {
 				throw new Error("Nenhum dado retornado do servidor.")
 			}
+			setProgressInfo({status: "done", percent: 100, processed: progressInfo?.processed ?? 0, total: progressInfo?.total ?? 0})
 			if (heatmapUrl) {
 				URL.revokeObjectURL(heatmapUrl)
 			}
-			setHeatmapUrl(URL.createObjectURL(blob))
+			const nextUrl = URL.createObjectURL(blob)
+			setHeatmapUrl(nextUrl)
+			setHistory((prev) => {
+				const next = [{
+					id: nextJobId,
+					url: nextUrl,
+					palette,
+					outputSize,
+					stride,
+					createdAt: new Date().toLocaleString(),
+				}, ...prev]
+				if (next.length > 5) {
+					const removed = next.slice(5)
+					removed.forEach((item) => URL.revokeObjectURL(item.url))
+					return next.slice(0, 5)
+				}
+				return next
+			})
 		} catch (err) {
 			const message = err instanceof Error ? err.message : "Falha ao gerar o heatmap."
 			if (err instanceof DOMException && err.name === "AbortError") {
@@ -268,22 +298,32 @@ export default function Yolo(){
 	}
 
 	useEffect(() => {
-		if (!isHeatmapProcessing) {
-			setElapsedSeconds(0)
+		if (!isHeatmapProcessing || !jobId) {
 			return
 		}
-		const startedAt = Date.now()
-		const interval = setInterval(() => {
-			setElapsedSeconds(Math.floor((Date.now() - startedAt) / 1000))
-		}, 1000)
-		return () => clearInterval(interval)
-	}, [isHeatmapProcessing])
-
-	const elapsedLabel = useMemo(() => {
-		const minutes = Math.floor(elapsedSeconds / 60)
-		const seconds = String(elapsedSeconds % 60).padStart(2, "0")
-		return `${minutes}:${seconds}`
-	}, [elapsedSeconds])
+		let active = true
+		const poll = async () => {
+			try {
+				const response = await fetch(`/api/yolo/heatmap/progress?id=${jobId}`)
+				if (!response.ok) {
+					return
+				}
+				const data = await response.json()
+				if (!active) {
+					return
+				}
+				setProgressInfo(data)
+			} catch {
+				// ignore polling errors
+			}
+		}
+		poll()
+		const interval = setInterval(poll, 1000)
+		return () => {
+			active = false
+			clearInterval(interval)
+		}
+	}, [isHeatmapProcessing, jobId])
 
 	return(
 		<div className="flex h-screen">
@@ -299,6 +339,19 @@ export default function Yolo(){
 								onVideoMeta={setVideoMeta}
 								ref={videoRef}
 							/>
+							{previewUrl ? (
+								<div className="mt-3 w-[800px] max-w-full">
+									<div
+										className="h-12 rounded border border-slate-600"
+										style={{
+											backgroundImage: `url(${previewUrl})`,
+											backgroundSize: "cover",
+											backgroundPosition: "center",
+										}}
+									/>
+									<p className="text-gray-400 text-xs mt-1 text-center">Preview ortografico na linha do tempo</p>
+								</div>
+							) : null}
 							<p className="text-gray-300 text-sm mt-3 max-w-xl text-center">
 								Clique 4 pontos no vídeo na ordem: canto superior esquerdo, superior direito, inferior direito, inferior esquerdo.
 							</p>
@@ -394,12 +447,21 @@ export default function Yolo(){
 					<button
 						className="bg-blue-500 hover:bg-blue-700 text-white font-bold py-2 px-4 rounded disabled:opacity-60"
 						onClick={handleHeatmap}
-						disabled={!videoFile || points.length !== 4 || isHeatmapProcessing}
+						disabled={!videoFile || orderedPoints.length !== 4 || isHeatmapProcessing}
 					>
 						{isHeatmapProcessing ? "Processando..." : "Processar!"}
 					</button>
 					{isHeatmapProcessing ? (
-						<p className="text-gray-300 text-xs">Tempo decorrido: {elapsedLabel}</p>
+						<div className="flex flex-col items-center text-gray-300 text-xs">
+							<p>
+								{progressInfo ? `Status: ${progressInfo.status}` : "Status: iniciando"}
+							</p>
+							<p>
+								{progressInfo
+									? `Progresso: ${progressInfo.percent}% (${progressInfo.processed}/${progressInfo.total || "?"})`
+									: "Progresso: --"}
+							</p>
+						</div>
 					) : null}
 					<button
 						className="text-blue-200 hover:text-blue-100 text-sm"
@@ -420,6 +482,29 @@ export default function Yolo(){
 						>
 							Baixar heatmap
 						</a>
+					</div>
+				) : null}
+				{history.length > 0 ? (
+					<div className="flex flex-col items-center mx-auto mt-6 w-full">
+						<p className="text-gray-300 text-sm mb-3">Historico de resultados</p>
+						<div className="flex flex-wrap justify-center gap-4">
+							{history.map((item) => (
+								<div key={item.id} className="bg-black border border-slate-700 rounded p-3 w-[220px]">
+									<img className="border border-slate-600 rounded w-full" src={item.url} alt="Heatmap" />
+									<p className="text-gray-400 text-xs mt-2">{item.createdAt}</p>
+									<p className="text-gray-400 text-xs">Paleta: {item.palette}</p>
+									<p className="text-gray-400 text-xs">Saida: {item.outputSize}px</p>
+									<p className="text-gray-400 text-xs">Stride: {item.stride}</p>
+									<a
+										className="mt-2 inline-block bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-bold py-1 px-2 rounded"
+										href={item.url}
+										download={`heatmap-${item.id}.png`}
+									>
+										Baixar
+									</a>
+								</div>
+							))}
+						</div>
 					</div>
 				) : null}
 			</div>
