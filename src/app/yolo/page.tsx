@@ -9,6 +9,21 @@ type Point = {x: number; y: number}
 
 type VideoMeta = {width: number; height: number}
 
+type CvSize = {width: number; height: number}
+
+type CvMat = {delete: () => void}
+
+type CvApi = {
+	matFromArray: (rows: number, cols: number, type: number, array: number[]) => CvMat
+	getPerspectiveTransform: (src: CvMat, dst: CvMat) => CvMat
+	warpPerspective: (src: CvMat, dst: CvMat, m: CvMat, size: CvSize) => void
+	imread: (canvas: HTMLCanvasElement) => CvMat
+	imshow: (canvas: HTMLCanvasElement, mat: CvMat) => void
+	Mat: new () => CvMat
+	Size: new (width: number, height: number) => CvSize
+	CV_32FC2: number
+}
+
 const orderPoints = (points: Point[]) => {
 	if (points.length !== 4) {
 		return points
@@ -175,16 +190,7 @@ export default function Yolo(){
 		setIsPreviewLoading(true)
 		try {
 			await loadOpenCv()
-			const cv = (window as typeof window & {cv?: typeof window}).cv as unknown as {
-				matFromArray: (rows: number, cols: number, type: number, array: number[]) => any
-				getPerspectiveTransform: (src: any, dst: any) => any
-				warpPerspective: (src: any, dst: any, m: any, size: any) => void
-				imread: (canvas: HTMLCanvasElement) => any
-				imshow: (canvas: HTMLCanvasElement, mat: any) => void
-				Mat: new () => any
-				Size: new (width: number, height: number) => any
-				CV_32FC2: number
-			}
+			const cv = (window as typeof window & {cv?: CvApi}).cv
 			if (!cv) {
 				throw new Error("OpenCV nao esta disponivel.")
 			}
@@ -431,7 +437,15 @@ export default function Yolo(){
 						<div className="flex flex-col items-center min-w-[280px]">
 							<p className="text-gray-300 text-sm mb-2">Preview homografia</p>
 							{previewUrl ? (
-								<img className="border-2 border-slate-500 rounded" src={previewUrl} alt="Preview" />
+								<Image
+									className="border-2 border-slate-500 rounded"
+									src={previewUrl}
+									alt="Preview"
+									width={280}
+									height={280}
+									unoptimized
+									style={{width: "100%", height: "auto"}}
+								/>
 							) : (
 								<div className="border-2 border-dashed border-slate-600 rounded w-[280px] h-[280px] flex items-center justify-center text-gray-500 text-xs">
 									Sem preview ainda
@@ -474,7 +488,15 @@ export default function Yolo(){
 				</div>
 				{heatmapUrl ? (
 					<div className="flex flex-col items-center mx-auto mt-6">
-						<img className="border-4 border-emerald-500 rounded-lg" src={heatmapUrl} alt="Heatmap" />
+						<Image
+							className="border-4 border-emerald-500 rounded-lg"
+							src={heatmapUrl}
+							alt="Heatmap"
+							width={outputSize}
+							height={outputSize}
+							unoptimized
+							style={{width: "100%", height: "auto", maxWidth: `${outputSize}px`}}
+						/>
 						<a
 							className="mt-3 bg-emerald-500 hover:bg-emerald-600 text-white font-bold py-2 px-4 rounded"
 							href={heatmapUrl}
@@ -490,7 +512,15 @@ export default function Yolo(){
 						<div className="flex flex-wrap justify-center gap-4">
 							{history.map((item) => (
 								<div key={item.id} className="bg-black border border-slate-700 rounded p-3 w-[220px]">
-									<img className="border border-slate-600 rounded w-full" src={item.url} alt="Heatmap" />
+									<Image
+										className="border border-slate-600 rounded"
+										src={item.url}
+										alt="Heatmap"
+										width={200}
+										height={200}
+										unoptimized
+										style={{width: "100%", height: "auto"}}
+									/>
 									<p className="text-gray-400 text-xs mt-2">{item.createdAt}</p>
 									<p className="text-gray-400 text-xs">Paleta: {item.palette}</p>
 									<p className="text-gray-400 text-xs">Saida: {item.outputSize}px</p>

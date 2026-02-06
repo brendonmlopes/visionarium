@@ -1,6 +1,6 @@
 "use client"
 
-import {forwardRef, useEffect, useMemo, useRef, useState} from "react"
+import {forwardRef, useCallback, useEffect, useMemo, useRef, useState} from "react"
 import type {PointerEvent, SyntheticEvent} from "react"
 
 type Point = {x: number; y: number}
@@ -39,19 +39,25 @@ const VideoHomography = forwardRef<HTMLVideoElement, VideoHomographyProps>(funct
 		return {width, height}
 	}, [videoSize, displayWidth, displayHeight])
 
-	const toDisplay = (point: Point) => {
-		return {
-			x: (point.x / size.width) * displayWidth,
-			y: (point.y / size.height) * displayHeight,
-		}
-	}
+	const toDisplay = useCallback(
+		(point: Point) => {
+			return {
+				x: (point.x / size.width) * displayWidth,
+				y: (point.y / size.height) * displayHeight,
+			}
+		},
+		[size.width, size.height, displayWidth, displayHeight],
+	)
 
-	const toVideo = (point: Point) => {
-		return {
-			x: (point.x / displayWidth) * size.width,
-			y: (point.y / displayHeight) * size.height,
-		}
-	}
+	const toVideo = useCallback(
+		(point: Point) => {
+			return {
+				x: (point.x / displayWidth) * size.width,
+				y: (point.y / displayHeight) * size.height,
+			}
+		},
+		[size.width, size.height, displayWidth, displayHeight],
+	)
 
 	const handleLoadedMetadata = (event: SyntheticEvent<HTMLVideoElement>) => {
 		const video = event.currentTarget
@@ -165,7 +171,7 @@ const VideoHomography = forwardRef<HTMLVideoElement, VideoHomographyProps>(funct
 			context.fillText(String(index + 1), displayPoint.x + 8, displayPoint.y - 8)
 			context.fillStyle = "#16a34a"
 		})
-	}, [points, displayWidth, displayHeight, size.width, size.height])
+	}, [points, displayWidth, displayHeight, toDisplay])
 
 	return (
 		<div className="relative">
