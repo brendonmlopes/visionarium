@@ -6,6 +6,7 @@
 /public/engines/yolo/yolov8n.pt
 /public/engines/yolo/yolov8x.pt
 /public/engines/yolo/out.png
+/.tmp/
 
 # dependencies
 /node_modules

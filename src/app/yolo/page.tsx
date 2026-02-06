@@ -3,76 +3,133 @@
 import Sidebar from "!/Sidebar"
 import Image from "next/image"
 import VideoHomography from "!/VideoHomography"
-import {useRef, useState} from "react"
+import {useEffect, useMemo, useRef, useState} from "react"
 
 type Point = {x: number; y: number}
 
 type VideoMeta = {width: number; height: number}
 
+const orderPoints = (points: Point[]) => {
+	if (points.length !== 4) {
+		return points
+	}
+	const center = points.reduce(
+		(acc, point) => ({x: acc.x + point.x / 4, y: acc.y + point.y / 4}),
+		{x: 0, y: 0},
+	)
+	const sorted = [...points].sort((a, b) => {
+		const angleA = Math.atan2(a.y - center.y, a.x - center.x)
+		const angleB = Math.atan2(b.y - center.y, b.x - center.x)
+		return angleA - angleB
+	})
+	const sums = sorted.map((point) => point.x + point.y)
+	const startIndex = sums.indexOf(Math.min(...sums))
+	const rotated = [...sorted.slice(startIndex), ...sorted.slice(0, startIndex)]
+	const signedArea = rotated.reduce((acc, point, index) => {
+		const next = rotated[(index + 1) % rotated.length]
+		return acc + point.x * next.y - next.x * point.y
+	}, 0)
+	if (signedArea < 0) {
+		const [first, ...rest] = rotated
+		return [first, ...rest.reverse()]
+	}
+	return rotated
+}
+
+const pointsEqual = (a: Point[], b: Point[]) => {
+	if (a.length !== b.length) {
+		return false
+	}
+	return a.every((point, index) => point.x === b[index].x && point.y === b[index].y)
+}
+
+const polygonArea = (points: Point[]) => {
+	if (points.length < 3) {
+		return 0
+	}
+	let sum = 0
+	for (let i = 0; i < points.length; i += 1) {
+		const next = points[(i + 1) % points.length]
+		sum += points[i].x * next.y - next.x * points[i].y
+	}
+	return Math.abs(sum) / 2
+}
+
 export default function Yolo(){
 	const [videoSrc, setVideoSrc] = useState<string | null>(null)
+	const [videoFile, setVideoFile] = useState<File | null>(null)
 	const [points, setPoints] = useState<Point[]>([])
 	const [videoMeta, setVideoMeta] = useState<VideoMeta | null>(null)
-	const [opencvReady, setOpenCvReady] = useState(false)
-	const [isProcessing, setIsProcessing] = useState(false)
-	const [outputUrl, setOutputUrl] = useState<string | null>(null)
+	const [isHeatmapProcessing, setIsHeatmapProcessing] = useState(false)
+	const [heatmapUrl, setHeatmapUrl] = useState<string | null>(null)
+	const [previewUrl, setPreviewUrl] = useState<string | null>(null)
+	const [previewError, setPreviewError] = useState<string | null>(null)
+	const [isPreviewLoading, setIsPreviewLoading] = useState(false)
+	const [palette, setPalette] = useState("red")
+	const [outputSize, setOutputSize] = useState(500)
+	const [stride, setStride] = useState(1)
+	const [elapsedSeconds, setElapsedSeconds] = useState(0)
 	const [error, setError] = useState<string | null>(null)
 	const videoRef = useRef<HTMLVideoElement | null>(null)
 	const openCvPromiseRef = useRef<Promise<void> | null>(null)
+
+	const orderedPoints = useMemo(() => orderPoints(points), [points])
+	const pointsReordered = useMemo(() => points.length === 4 && !pointsEqual(points, orderedPoints), [points, orderedPoints])
+	const areaWarning = useMemo(() => {
+		if (!videoMeta || orderedPoints.length !== 4) {
+			return null
+		}
+		const area = polygonArea(orderedPoints)
+		const threshold = videoMeta.width * videoMeta.height * 0.02
+		return area < threshold ? "A area selecionada parece pequena. Revise os pontos para evitar distorcoes." : null
+	}, [orderedPoints, videoMeta])
 	
 	const handleFile = (event: React.ChangeEvent<HTMLInputElement>) => {
 		const file = event.target.files?.[0]
 		if (!file) {
 			return
 		}
-		if (outputUrl) {
-			URL.revokeObjectURL(outputUrl)
+		if (videoSrc) {
+			URL.revokeObjectURL(videoSrc)
+		}
+		if (heatmapUrl) {
+			URL.revokeObjectURL(heatmapUrl)
 		}
 		const fileURL = URL.createObjectURL(file)
 		setVideoSrc(fileURL)
-		setOutputUrl(null)
+		setVideoFile(file)
+		setHeatmapUrl(null)
+		setPreviewUrl(null)
 		setPoints([])
 		setError(null)
 		setVideoMeta(null)
 	}
 
 	const loadOpenCv = () => {
-		if (opencvReady) {
-			return Promise.resolve()
-		}
 		if (openCvPromiseRef.current) {
 			return openCvPromiseRef.current
 		}
 		openCvPromiseRef.current = new Promise((resolve, reject) => {
-			const rejectWithReset = (error: Error) => {
-				openCvPromiseRef.current = null
-				reject(error)
-			}
 			const existing = document.querySelector("script[data-opencv]") as HTMLScriptElement | null
 			if (existing) {
 				const cv = (window as typeof window & {cv?: {onRuntimeInitialized?: () => void; Mat?: unknown}}).cv
 				if (cv?.Mat) {
-					setOpenCvReady(true)
 					resolve()
 					return
 				}
 				existing.addEventListener("load", () => {
-					const loadedCv = (window as typeof window & {cv?: {onRuntimeInitialized?: () => void; Mat?: unknown}}).cv
-					if (!loadedCv) {
-						rejectWithReset(new Error("OpenCV não está disponível."))
+					const loaded = (window as typeof window & {cv?: {onRuntimeInitialized?: () => void; Mat?: unknown}}).cv
+					if (!loaded) {
+						reject(new Error("OpenCV nao esta disponivel."))
 						return
 					}
-					if (loadedCv.Mat) {
-						setOpenCvReady(true)
+					if (loaded.Mat) {
 						resolve()
 						return
 					}
-					loadedCv.onRuntimeInitialized = () => {
-						setOpenCvReady(true)
-						resolve()
-					}
+					loaded.onRuntimeInitialized = () => resolve()
 				})
-				existing.addEventListener("error", () => rejectWithReset(new Error("Falha ao carregar OpenCV.")))
+				existing.addEventListener("error", () => reject(new Error("Falha ao carregar OpenCV.")))
 				return
 			}
 			const script = document.createElement("script")
@@ -82,74 +139,34 @@ export default function Yolo(){
 			script.onload = () => {
 				const cv = (window as typeof window & {cv?: {onRuntimeInitialized?: () => void; Mat?: unknown}}).cv
 				if (!cv) {
-					rejectWithReset(new Error("OpenCV não está disponível."))
+					reject(new Error("OpenCV nao esta disponivel."))
 					return
 				}
 				if (cv.Mat) {
-					setOpenCvReady(true)
 					resolve()
 					return
 				}
-				cv.onRuntimeInitialized = () => {
-					setOpenCvReady(true)
-					resolve()
-				}
+				cv.onRuntimeInitialized = () => resolve()
 			}
-			script.onerror = () => rejectWithReset(new Error("Falha ao carregar OpenCV."))
+			script.onerror = () => reject(new Error("Falha ao carregar OpenCV."))
 			document.body.appendChild(script)
 		})
 		return openCvPromiseRef.current
 	}
 
-	const getSupportedMimeType = () => {
-		if (typeof MediaRecorder === "undefined") {
-			return ""
-		}
-		const candidates = ["video/webm;codecs=vp9", "video/webm;codecs=vp8", "video/webm"]
-		for (const candidate of candidates) {
-			if (MediaRecorder.isTypeSupported(candidate)) {
-				return candidate
-			}
-		}
-		return ""
-	}
-
-	const handleProcess = async () => {
+	const handlePreview = async () => {
 		if (!videoRef.current || !videoMeta) {
-			setError("Selecione um vídeo antes de processar.")
+			setPreviewError("Selecione um vídeo antes de gerar o preview.")
 			return
 		}
-		if (points.length !== 4) {
-			setError("Escolha exatamente 4 pontos no vídeo.")
+		if (orderedPoints.length !== 4) {
+			setPreviewError("Escolha exatamente 4 pontos no vídeo.")
 			return
 		}
-		setError(null)
-		setIsProcessing(true)
-		let srcMat: any
-		let dstMat: any
-		let homography: any
-		let stream: MediaStream | null = null
-		let recorder: MediaRecorder | null = null
-		let stopRequested = false
-		let outputBlob: Blob | null = null
+		setPreviewError(null)
+		setIsPreviewLoading(true)
 		try {
 			await loadOpenCv()
-			const video = videoRef.current
-			if (!video) {
-				throw new Error("Selecione um vídeo antes de processar.")
-			}
-			const {width, height} = videoMeta
-			const inputCanvas = document.createElement("canvas")
-			inputCanvas.width = width
-			inputCanvas.height = height
-			const inputContext = inputCanvas.getContext("2d", {willReadFrequently: true})
-			const outputCanvas = document.createElement("canvas")
-			outputCanvas.width = width
-			outputCanvas.height = height
-			if (!inputContext) {
-				throw new Error("Não foi possível preparar os canvases para processamento.")
-			}
-
 			const cv = (window as typeof window & {cv?: typeof window}).cv as unknown as {
 				matFromArray: (rows: number, cols: number, type: number, array: number[]) => any
 				getPerspectiveTransform: (src: any, dst: any) => any
@@ -160,134 +177,215 @@ export default function Yolo(){
 				Size: new (width: number, height: number) => any
 				CV_32FC2: number
 			}
-
 			if (!cv) {
-				throw new Error("OpenCV não está disponível.")
+				throw new Error("OpenCV nao esta disponivel.")
 			}
-
-			const srcPoints = points.flatMap((point) => [point.x, point.y])
-			const dstPoints = [0, 0, width, 0, width, height, 0, height]
-			srcMat = cv.matFromArray(4, 1, cv.CV_32FC2, srcPoints)
-			dstMat = cv.matFromArray(4, 1, cv.CV_32FC2, dstPoints)
-			homography = cv.getPerspectiveTransform(srcMat, dstMat)
-
-			stream = outputCanvas.captureStream(30)
-			const mimeType = getSupportedMimeType()
-			if (!mimeType && typeof MediaRecorder === "undefined") {
-				throw new Error("MediaRecorder não é suportado neste navegador.")
+			const inputCanvas = document.createElement("canvas")
+			inputCanvas.width = videoMeta.width
+			inputCanvas.height = videoMeta.height
+			const inputContext = inputCanvas.getContext("2d", {willReadFrequently: true})
+			if (!inputContext || !videoRef.current) {
+				throw new Error("Nao foi possivel preparar o preview.")
 			}
-			recorder = new MediaRecorder(stream, mimeType ? {mimeType} : undefined)
-			const chunks: Blob[] = []
-			const stopped = new Promise<Blob>((resolve, reject) => {
-				recorder!.ondataavailable = (event) => {
-					if (event.data.size > 0) {
-						chunks.push(event.data)
-					}
-				}
-				recorder!.onerror = () => {
-					reject(new Error("Falha ao gravar o vídeo."))
-				}
-				recorder!.onstop = () => {
-					resolve(new Blob(chunks, {type: mimeType || "video/webm"}))
-				}
-			})
-
-			const stopRecording = () => {
-				if (!recorder || recorder.state === "inactive") {
-					return
-				}
-				recorder.stop()
-			}
-
-			const processFrame = () => {
-				if (stopRequested || video.ended) {
-					stopRecording()
-					return
-				}
-				try {
-					inputContext.drawImage(video, 0, 0, width, height)
-					const frame = cv.imread(inputCanvas)
-					const warped = new cv.Mat()
-					cv.warpPerspective(frame, warped, homography, new cv.Size(width, height))
-					cv.imshow(outputCanvas, warped)
-					frame.delete()
-					warped.delete()
-				} catch (err) {
-					stopRequested = true
-					stopRecording()
-					return
-				}
-				if ("requestVideoFrameCallback" in video) {
-					;(video as HTMLVideoElement & {requestVideoFrameCallback: (cb: () => void) => void}).requestVideoFrameCallback(
-						processFrame,
-					)
-				} else {
-					requestAnimationFrame(processFrame)
-				}
-			}
-
-			video.currentTime = 0
-			await video.play()
-			recorder.start()
-			video.onended = () => {
-				stopRecording()
-			}
-			processFrame()
-			outputBlob = await stopped
-			if (outputBlob.size === 0) {
-				throw new Error("Nada foi gravado. Tente novamente em outro navegador.")
-			}
-			if (outputUrl) {
-				URL.revokeObjectURL(outputUrl)
-			}
-			const url = URL.createObjectURL(outputBlob)
-			setOutputUrl(url)
+			inputContext.drawImage(videoRef.current, 0, 0, videoMeta.width, videoMeta.height)
+			const srcPoints = orderedPoints.flatMap((point) => [point.x, point.y])
+			const dstPoints = [0, 0, outputSize - 1, 0, outputSize - 1, outputSize - 1, 0, outputSize - 1]
+			const srcMat = cv.matFromArray(4, 1, cv.CV_32FC2, srcPoints)
+			const dstMat = cv.matFromArray(4, 1, cv.CV_32FC2, dstPoints)
+			const homography = cv.getPerspectiveTransform(srcMat, dstMat)
+			const frame = cv.imread(inputCanvas)
+			const warped = new cv.Mat()
+			cv.warpPerspective(frame, warped, homography, new cv.Size(outputSize, outputSize))
+			const outputCanvas = document.createElement("canvas")
+			outputCanvas.width = outputSize
+			outputCanvas.height = outputSize
+			cv.imshow(outputCanvas, warped)
+			frame.delete()
+			warped.delete()
+			srcMat.delete()
+			dstMat.delete()
+			homography.delete()
+			const dataUrl = outputCanvas.toDataURL("image/png")
+			setPreviewUrl(dataUrl)
 		} catch (err) {
-			const message = err instanceof Error ? err.message : "Falha ao processar o vídeo."
-			setError(message)
+			const message = err instanceof Error ? err.message : "Falha ao gerar preview."
+			setPreviewError(message)
 		} finally {
-			srcMat?.delete?.()
-			dstMat?.delete?.()
-			homography?.delete?.()
-			stream?.getTracks().forEach((track) => track.stop())
-			if (videoRef.current) {
-				videoRef.current.pause()
-				videoRef.current.onended = null
-			}
-			setIsProcessing(false)
+			setIsPreviewLoading(false)
 		}
 	}
+
+	const handleHeatmap = async () => {
+		if (!videoFile || !videoMeta) {
+			setError("Selecione um vídeo antes de processar.")
+			return
+		}
+		if (orderedPoints.length !== 4) {
+			setError("Escolha exatamente 4 pontos no vídeo.")
+			return
+		}
+		setError(null)
+		setIsHeatmapProcessing(true)
+		const controller = new AbortController()
+		const timeout = setTimeout(() => controller.abort(), 10 * 60 * 1000)
+		try {
+			const payload = new FormData()
+			payload.append("video", videoFile)
+			payload.append("points", JSON.stringify(orderedPoints))
+			payload.append("width", String(videoMeta.width))
+			payload.append("height", String(videoMeta.height))
+			payload.append("outputSize", String(outputSize))
+			payload.append("palette", palette)
+			payload.append("stride", String(stride))
+			const response = await fetch("/api/yolo/heatmap", {
+				method: "POST",
+				body: payload,
+				signal: controller.signal,
+			})
+			if (!response.ok) {
+				const text = await response.text()
+				throw new Error(text || "Falha ao gerar o heatmap.")
+			}
+			const blob = await response.blob()
+			if (blob.size === 0) {
+				throw new Error("Nenhum dado retornado do servidor.")
+			}
+			if (heatmapUrl) {
+				URL.revokeObjectURL(heatmapUrl)
+			}
+			setHeatmapUrl(URL.createObjectURL(blob))
+		} catch (err) {
+			const message = err instanceof Error ? err.message : "Falha ao gerar o heatmap."
+			if (err instanceof DOMException && err.name === "AbortError") {
+				setError("Processamento demorou demais e foi cancelado.")
+				return
+			}
+			setError(message)
+		} finally {
+			clearTimeout(timeout)
+			setIsHeatmapProcessing(false)
+		}
+	}
+
+	useEffect(() => {
+		if (!isHeatmapProcessing) {
+			setElapsedSeconds(0)
+			return
+		}
+		const startedAt = Date.now()
+		const interval = setInterval(() => {
+			setElapsedSeconds(Math.floor((Date.now() - startedAt) / 1000))
+		}, 1000)
+		return () => clearInterval(interval)
+	}, [isHeatmapProcessing])
+
+	const elapsedLabel = useMemo(() => {
+		const minutes = Math.floor(elapsedSeconds / 60)
+		const seconds = String(elapsedSeconds % 60).padStart(2, "0")
+		return `${minutes}:${seconds}`
+	}, [elapsedSeconds])
 
 	return(
 		<div className="flex h-screen">
 			<Sidebar />
 			<div className="dark-bg flex flex-col w-full bg-black">
 				<div className="flex flex-col justify-center items-center mx-auto mt-5">
-					<VideoHomography
-						source={videoSrc}
-						points={points}
-						onPointsChange={setPoints}
-						onVideoMeta={setVideoMeta}
-						ref={videoRef}
-					/>
-					<p className="text-gray-300 text-sm mt-3 max-w-xl text-center">
-						Clique 4 pontos no vídeo na ordem: canto superior esquerdo, superior direito, inferior direito, inferior esquerdo.
-					</p>
-					<button className="bg-blue-500 hover:bg-blue-700 text-white font-bold rounded">
+					<div className="flex flex-col lg:flex-row gap-6 items-start">
+						<div className="flex flex-col items-center">
+							<VideoHomography
+								source={videoSrc}
+								points={points}
+								onPointsChange={setPoints}
+								onVideoMeta={setVideoMeta}
+								ref={videoRef}
+							/>
+							<p className="text-gray-300 text-sm mt-3 max-w-xl text-center">
+								Clique 4 pontos no vídeo na ordem: canto superior esquerdo, superior direito, inferior direito, inferior esquerdo.
+							</p>
+							{pointsReordered ? (
+								<p className="text-yellow-300 text-xs mt-2">Os pontos foram reordenados automaticamente para evitar distorcao.</p>
+							) : null}
+							{areaWarning ? <p className="text-yellow-300 text-xs mt-1">{areaWarning}</p> : null}
+							<div className="flex flex-wrap justify-center gap-4 mt-4">
+								<label className="text-gray-300 text-sm flex flex-col">
+									<span className="mb-1">Tamanho do heatmap</span>
+									<select
+										className="bg-black border border-gray-600 rounded px-2 py-1"
+										value={outputSize}
+										onChange={(event) => setOutputSize(Number(event.target.value))}
+									>
+										<option value={300}>300x300</option>
+										<option value={500}>500x500</option>
+										<option value={800}>800x800</option>
+									</select>
+								</label>
+								<label className="text-gray-300 text-sm flex flex-col">
+									<span className="mb-1">Paleta</span>
+									<select
+										className="bg-black border border-gray-600 rounded px-2 py-1"
+										value={palette}
+										onChange={(event) => setPalette(event.target.value)}
+									>
+										<option value="red">Vermelho</option>
+										<option value="inferno">Inferno</option>
+										<option value="magma">Magma</option>
+										<option value="viridis">Viridis</option>
+										<option value="plasma">Plasma</option>
+										<option value="turbo">Turbo</option>
+									</select>
+								</label>
+								<label className="text-gray-300 text-sm flex flex-col">
+									<span className="mb-1">Amostragem</span>
+									<select
+										className="bg-black border border-gray-600 rounded px-2 py-1"
+										value={stride}
+										onChange={(event) => setStride(Number(event.target.value))}
+									>
+										<option value={1}>Todos os frames</option>
+										<option value={2}>1 a cada 2</option>
+										<option value={3}>1 a cada 3</option>
+										<option value={5}>1 a cada 5</option>
+										<option value={8}>1 a cada 8</option>
+										<option value={10}>1 a cada 10</option>
+									</select>
+								</label>
+							</div>
+							<button className="bg-blue-500 hover:bg-blue-700 text-white font-bold rounded mt-4">
 						<label htmlFor="fileInput" className="flex px-5 py-2">
 							Upload do Vídeo
 							<Image
 								alt="upload"
 								className="ms-3 invert"
 								src="/file.svg"
-								width={20}
-								height={20}
-								style={{width: "auto", height: "auto"}}
+								width={16}
+								height={16}
 							/>
 						</label>
 					</button>
 						<input id="fileInput" type="file" onChange={handleFile} style={{display:"none"}}>
 						</input>
+						<div className="flex flex-col items-center mt-4 gap-2">
+							<button
+								className="bg-slate-700 hover:bg-slate-600 text-white text-sm font-bold py-2 px-4 rounded disabled:opacity-60"
+								onClick={handlePreview}
+								disabled={!videoSrc || orderedPoints.length !== 4 || isPreviewLoading}
+							>
+								{isPreviewLoading ? "Gerando preview..." : "Atualizar preview"}
+							</button>
+							{previewError ? <p className="text-red-400 text-xs">{previewError}</p> : null}
+						</div>
+					</div>
+						<div className="flex flex-col items-center min-w-[280px]">
+							<p className="text-gray-300 text-sm mb-2">Preview homografia</p>
+							{previewUrl ? (
+								<img className="border-2 border-slate-500 rounded" src={previewUrl} alt="Preview" />
+							) : (
+								<div className="border-2 border-dashed border-slate-600 rounded w-[280px] h-[280px] flex items-center justify-center text-gray-500 text-xs">
+									Sem preview ainda
+								</div>
+							)}
+						</div>
+					</div>
 				</div>
 
 				<div className="h-5 my-5 bg-red-950"></div>
@@ -295,11 +393,14 @@ export default function Yolo(){
 				<div className="flex flex-col justify-center items-center mx-auto gap-3">
 					<button
 						className="bg-blue-500 hover:bg-blue-700 text-white font-bold py-2 px-4 rounded disabled:opacity-60"
-						onClick={handleProcess}
-						disabled={!videoSrc || points.length !== 4 || isProcessing}
+						onClick={handleHeatmap}
+						disabled={!videoFile || points.length !== 4 || isHeatmapProcessing}
 					>
-						{isProcessing ? "Processando..." : "Processar!"}
+						{isHeatmapProcessing ? "Processando..." : "Processar!"}
 					</button>
+					{isHeatmapProcessing ? (
+						<p className="text-gray-300 text-xs">Tempo decorrido: {elapsedLabel}</p>
+					) : null}
 					<button
 						className="text-blue-200 hover:text-blue-100 text-sm"
 						onClick={() => setPoints([])}
@@ -309,15 +410,15 @@ export default function Yolo(){
 					</button>
 					{error ? <p className="text-red-400 text-sm">{error}</p> : null}
 				</div>
-				{outputUrl ? (
+				{heatmapUrl ? (
 					<div className="flex flex-col items-center mx-auto mt-6">
-						<video className="border-4 border-emerald-500 rounded-lg" src={outputUrl} controls />
+						<img className="border-4 border-emerald-500 rounded-lg" src={heatmapUrl} alt="Heatmap" />
 						<a
 							className="mt-3 bg-emerald-500 hover:bg-emerald-600 text-white font-bold py-2 px-4 rounded"
-							href={outputUrl}
-							download="homography.webm"
+							href={heatmapUrl}
+							download="heatmap.png"
 						>
-							Baixar vídeo
+							Baixar heatmap
 						</a>
 					</div>
 				) : null}
